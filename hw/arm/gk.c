@@ -35,6 +35,7 @@
 #include "hw/arm/bsa.h"
 #include "hw/arm/armv7m.h"
 #include "hw/core/split-irq.h"
+#include "hw/cpu/cluster.h"
 #include "gk_i2cdevs.h"
 #include "gk_peripherals.h"
 #include <time.h>
@@ -140,6 +141,8 @@ struct GKMachineState {
     } cpu[2];
     struct ARMv7MState cm33;
 
+    CPUClusterState ca35_cluster, cm33_cluster;
+
     struct Stm32MP2UsartState usart6;
     struct Stm32MP2RCCState rcc;
     struct Stm32MP2TIMState tims[sizeof(timinits) / sizeof(timinits[0])];
@@ -179,6 +182,13 @@ static void gk_machine_init(MachineState *machine)
 
     const unsigned int nspis = 384;
 
+    /* Create separate CPU clusters to help out gdbstub */
+    object_initialize_child(OBJECT(mc), "ca35-cluster", &mc->ca35_cluster, TYPE_CPU_CLUSTER);
+    object_initialize_child(OBJECT(mc), "cm33-cluster", &mc->cm33_cluster, TYPE_CPU_CLUSTER);
+
+    qdev_prop_set_uint32(DEVICE(&mc->ca35_cluster), "cluster-id", 0);
+    qdev_prop_set_uint32(DEVICE(&mc->cm33_cluster), "cluster-id", 1);
+
     /* GICv2 */
     mc->gic = qdev_new(TYPE_ARM_GIC);
     qdev_prop_set_uint32(mc->gic, "revision", 2);
@@ -204,9 +214,15 @@ static void gk_machine_init(MachineState *machine)
         g_autofree char *str_cpuname = g_strdup_printf("CPU[%u]", i);
         
         // create cpu
-        object_initialize_child(OBJECT(mc), str_cpuname, &mc->cpu[i].core,
+        object_initialize_child(OBJECT(&mc->ca35_cluster), str_cpuname, &mc->cpu[i].core,
             ARM_CPU_TYPE_NAME("cortex-a35"));
 
+    }
+
+    qdev_realize(DEVICE(&mc->ca35_cluster), NULL, &error_fatal);
+    
+    for(unsigned int i = 0; i < ncpus; i++)
+    {
         // Generic timer input frequency
         object_property_set_int(OBJECT(&mc->cpu[i].core), "cntfrq", 64000000, &error_fatal);
 
@@ -231,7 +247,8 @@ static void gk_machine_init(MachineState *machine)
     }
 
     // CM33 needs creating within its own subsystem
-    object_initialize_child(OBJECT(machine), "armv7m-subsystem", &mc->cm33, TYPE_ARMV7M);
+    object_initialize_child(OBJECT(&mc->cm33_cluster), "armv7m-subsystem", &mc->cm33, TYPE_ARMV7M);
+
     object_property_set_str(OBJECT(&mc->cm33), "cpu-type", 
                             ARM_CPU_TYPE_NAME("cortex-m33"), &error_fatal);
     object_property_set_uint(OBJECT(&mc->cm33), "num-irq", 327, &error_fatal);
@@ -247,6 +264,7 @@ static void gk_machine_init(MachineState *machine)
         qdev_get_clock_out(DEVICE(&mc->rcc), "ck_cm33_systick"));
 
     sysbus_realize(SYS_BUS_DEVICE(&mc->cm33), &error_fatal);
+    qdev_realize(DEVICE(&mc->cm33_cluster), NULL, &error_fatal);
     resettable_assert_reset(OBJECT(&mc->cm33), RESET_TYPE_COLD);
 
     // Let the RCC control the CM33
