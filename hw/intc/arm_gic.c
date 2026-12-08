@@ -58,6 +58,8 @@ static const uint8_t gic_id_gicv2[] = {
 
 static inline int gic_get_current_cpu(GICState *s)
 {
+    if (!current_cpu)       /* e.g. from monitor */
+        return 0;
     if (!qtest_enabled() && s->num_cpu > 1) {
         return current_cpu->cpu_index - s->first_cpu_index;
     }
