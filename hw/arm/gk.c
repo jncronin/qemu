@@ -143,6 +143,7 @@ struct GKMachineState {
 
     CPUClusterState ca35_cluster, cm33_cluster;
 
+    /* STM32MP2 peripherals */
     struct Stm32MP2UsartState usart6;
     struct Stm32MP2RCCState rcc;
     struct Stm32MP2TIMState tims[sizeof(timinits) / sizeof(timinits[0])];
@@ -180,7 +181,9 @@ static void gk_machine_init(MachineState *machine)
     
     GKMachineState *mc = GK_MACHINE(machine);
 
-    const unsigned int nspis = 384;
+    const unsigned int num_virtios = 32;
+    const unsigned int virtios_irq_start = 384;
+    const unsigned int nspis = virtios_irq_start + num_virtios;
 
     /* Create separate CPU clusters to help out gdbstub */
     object_initialize_child(OBJECT(mc), "ca35-cluster", &mc->ca35_cluster, TYPE_CPU_CLUSTER);
@@ -582,6 +585,22 @@ static void gk_machine_init(MachineState *machine)
     DeviceState *carddev = qdev_new(TYPE_SD_CARD);
     qdev_prop_set_drive_err(carddev, "drive", blk_sd, &error_fatal);
     qdev_realize_and_unref(carddev, sd_bus, &error_fatal);
+
+    // VirtIO devices
+    hwaddr virtio_base = (hwaddr)0x200000000ULL;
+    int virtio_irq = virtios_irq_start;
+    for(unsigned int i = 0u; i < num_virtios; i++)
+    {
+        DeviceState *dev = qdev_new("virtio-mmio");
+        qdev_prop_set_bit(dev, "force-legacy", false);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, virtio_base);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0,
+            qdev_get_gpio_in(DEVICE(mc->gic), virtio_irq));
+
+        virtio_base += 65536;
+        virtio_irq++;
+    }
 
     // kernel
     mc->binfo.ram_size = 1 * GiB;
